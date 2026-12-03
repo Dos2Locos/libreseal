@@ -7,7 +7,7 @@ Free, self-hosted secrets management for homelabs and small teams — web UI, RE
 
 ## Status
 
-**v0.1.0 — early, homelab-ready.** The core (apps, environments, secrets, service accounts, RBAC, audit logs, syncs, recovery) is inherited from Phase Console v2.77.2 and verified end to end with Docker Compose, the `libreseal` CLI and the agent skills (see [Verified combination](#verified-combination)). Releases publish signed multi-arch images (`linux/amd64`, `linux/arm64`) to `ghcr.io/dos2locos` and signed CLI binaries; building everything from source remains supported.
+**v0.1.4 — early, homelab-ready.** The core (apps, environments, secrets, service accounts, RBAC, audit logs, syncs, recovery) is inherited from Phase Console v2.77.2 and verified end to end with Docker Compose, the `libreseal` CLI and the agent skills (see [Verified combination](#verified-combination)). Releases publish signed multi-arch images (`linux/amd64`, `linux/arm64`) to `ghcr.io/dos2locos` and signed CLI binaries; building everything from source remains supported.
 
 | Area | State |
 |------|-------|
@@ -74,7 +74,7 @@ Check health:
 
 ```sh
 docker compose ps
-curl -ks https://localhost/service/health/        # {"status": "alive", "version": "v0.1.0"}
+curl -ks https://localhost/service/health/        # {"status": "alive", "version": "v0.1.4"}
 ```
 
 Upgrade: back up, switch to the new version's files (new bundle, or `git fetch --tags && git checkout vX.Y.Z`), then `docker compose pull && docker compose up -d` (migrations run automatically). To pin a version without changing files, set `LIBRESEAL_VERSION=X.Y.Z` in `.env`.
