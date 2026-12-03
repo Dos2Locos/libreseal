@@ -11,6 +11,7 @@ from urllib.parse import urlencode, urlparse, quote
 
 from django.conf import settings
 from django.contrib.auth import login, get_user_model
+from django.db import transaction
 from django.http import JsonResponse
 from django.shortcuts import redirect
 from django.views import View
@@ -29,7 +30,7 @@ from api.models import OrganisationSSOProvider
 from api.utils.mfa import user_has_active_totp
 from api.utils.network import validate_url_is_safe
 from api.utils.org_oidc import discover_org_oidc, oidc_json, org_oidc_login
-from api.utils.sso import org_provider_id
+from api.utils.sso import org_oidc_session_proof, org_provider_id
 from api.utils.reauth import (
     auth_fresh_until,
     is_safe_redirect_path,
@@ -363,6 +364,21 @@ def _get_or_create_social_app(config, *, org_config_id=None):
         if changed:
             app.save()
     return app
+
+
+def _get_or_create_org_oidc_social_app(org_provider, config):
+    # allauth does not put a unique constraint on these fields.
+    app_fields = {
+        "provider": "openid_connect",
+        "provider_id": config["provider_id"],
+        "client_id": config["client_id"],
+    }
+    with transaction.atomic():
+        OrganisationSSOProvider.objects.select_for_update().get(pk=org_provider.pk)
+        app = SocialApp.objects.filter(**app_fields).order_by("pk").first()
+        if app is None:
+            app = SocialApp.objects.create(name=org_provider.provider_type, **app_fields)
+        return app
 
 
 def _complete_login_bypassing_allauth(
@@ -960,7 +976,7 @@ class OrgSSOAuthorizeView(View):
             }
             verifier = secrets.token_urlsafe(48)
             request.session["sso_org_code_verifier"] = verifier
-            request.session["sso_org_provider_key"] = org_provider_id(org_provider, meta)
+            request.session["sso_org_provider_key"] = org_oidc_session_proof(org_provider)
         else:
             endpoints = _get_oidc_endpoints(issuer)
         if not endpoints:
@@ -1203,6 +1219,7 @@ class SSOCallbackView(View):
         # Check if this is an org-level SSO callback
         org_config_id = request.session.get("sso_org_config_id")
         org_discovery = None
+        provider_proof = None
         if org_config_id:
             from api.utils.sso import get_org_sso_config
 
@@ -1220,9 +1237,10 @@ class SSOCallbackView(View):
             config = {**org_config, **adapter_info, "is_oidc": True}
             if adapter_info.get("org_oidc"):
                 config["provider_id"] = org_provider_id(org_provider, adapter_info)
+                provider_proof = org_oidc_session_proof(org_provider)
                 if (
                     provider != adapter_info["callback_slug"]
-                    or org_provider_key != config["provider_id"]
+                    or org_provider_key != provider_proof
                     or not code_verifier
                 ):
                     return _fail("sso_config_changed")
@@ -1283,17 +1301,9 @@ class SSOCallbackView(View):
             if org_discovery is None:
                 adapter = _get_adapter_instance(config, request)
 
-            # Use a persisted SocialApp so SocialToken ForeignKeys work.
-            # For org-level SSO, scope the SocialApp to the config_id so
-            # multiple orgs configuring the same provider_id don't
-            # overwrite each other's credentials.
+            # Persist the app before storing tokens against it.
             if org_discovery is not None:
-                app, _ = SocialApp.objects.get_or_create(
-                    provider="openid_connect",
-                    provider_id=config["provider_id"],
-                    client_id=config["client_id"],
-                    defaults={"name": provider},
-                )
+                app = _get_or_create_org_oidc_social_app(org_provider, config)
             else:
                 app = _get_or_create_social_app(config, org_config_id=org_config_id)
 
@@ -1361,14 +1371,14 @@ class SSOCallbackView(View):
 
             # Resolve the SSO provider config to its org ID
             sso_org_id = None
-            sso_provider_id = None
+            sso_provider_proof = None
             if org_config_id:
                 try:
                     sso_provider_obj = OrganisationSSOProvider.objects.get(
                         id=org_config_id
                     )
                     sso_org_id = str(sso_provider_obj.organisation_id)
-                    sso_provider_id = str(sso_provider_obj.id)
+                    sso_provider_proof = provider_proof
                 except OrganisationSSOProvider.DoesNotExist:
                     pass
 
@@ -1394,8 +1404,8 @@ class SSOCallbackView(View):
                 set_mfa_pending(request.session, user, "sso")
                 if sso_org_id:
                     request.session["mfa_pending_sso_org_id"] = sso_org_id
-                if sso_provider_id:
-                    request.session["mfa_pending_sso_provider_id"] = sso_provider_id
+                if sso_provider_proof:
+                    request.session["mfa_pending_sso_provider_id"] = sso_provider_proof
                 request.session["mfa_pending_return_to"] = dest
                 for key in sso_session_keys:
                     request.session.pop(key, None)
@@ -1409,8 +1419,12 @@ class SSOCallbackView(View):
             stamp_auth_time(request)
             if sso_org_id:
                 request.session["auth_sso_org_id"] = sso_org_id
-            if sso_provider_id:
-                request.session["auth_sso_provider_id"] = sso_provider_id
+            else:
+                request.session.pop("auth_sso_org_id", None)
+            if sso_provider_proof:
+                request.session["auth_sso_provider_id"] = sso_provider_proof
+            else:
+                request.session.pop("auth_sso_provider_id", None)
 
             for key in sso_session_keys:
                 request.session.pop(key, None)

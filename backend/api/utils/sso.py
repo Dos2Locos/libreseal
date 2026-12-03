@@ -108,6 +108,17 @@ def org_provider_id(provider, meta):
     return f"{meta['callback_slug']}:{digest}"
 
 
+def org_oidc_session_proof(provider):
+    # Credential rotation requires a fresh login without changing the
+    # identity namespace used by existing account links.
+    meta = get_org_provider_meta(provider.provider_type)
+    credentials = json.dumps([
+        org_provider_id(provider, meta),
+        provider.config["client_secret"],
+    ])
+    return hashlib.sha256(credentials.encode()).hexdigest()
+
+
 def get_public_config_fields(provider_type):
     """Allowlist of config keys exposed via publicConfig for a provider."""
     meta = get_org_provider_meta(provider_type)

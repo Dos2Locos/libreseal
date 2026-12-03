@@ -1,5 +1,7 @@
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
+from unittest.mock import Mock
 from urllib.parse import parse_qs, urlparse
 
 import jwt
@@ -9,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from django.contrib.sessions.backends.signed_cookies import SessionStore
 
 from api.utils import org_oidc
-from api.utils.sso import get_org_provider_meta, org_provider_id
+from api.utils.sso import get_org_provider_meta, org_oidc_session_proof, org_provider_id
 from api.views import sso
 
 
@@ -17,11 +19,20 @@ from api.views import sso
     ("authentik", "/application/o/libreseal/"),
     ("keycloak", "/realms/libreseal"),
 ])
-def test_org_oidc_authorize_and_verify_token(provider_type, issuer_path, rf, monkeypatch):
+@pytest.mark.parametrize("requires_totp", [False, True])
+def test_org_oidc_authorize_and_verify_token(
+    provider_type, issuer_path, requires_totp, rf, monkeypatch
+):
     issuer = f"https://sso.example.com{issuer_path}"
     metadata = get_org_provider_meta(provider_type)
-    config = {"issuer": issuer, "client_id": "libreseal"}
-    provider = SimpleNamespace(provider_type=provider_type, id="first", config=config)
+    config = {
+        "issuer": issuer,
+        "client_id": "libreseal",
+        "client_secret": "fixture-secret",
+    }
+    provider = SimpleNamespace(
+        provider_type=provider_type, id="first", organisation_id="org-1", config=config,
+    )
     other = SimpleNamespace(provider_type=provider_type, id="second", config=config)
     identity_provider = org_provider_id(provider, metadata)
     assert identity_provider != org_provider_id(other, metadata)
@@ -62,7 +73,33 @@ def test_org_oidc_authorize_and_verify_token(provider_type, issuer_path, rf, mon
     assert login.account.uid == claims["sub"]
     assert login.user.email == claims["email"]
 
+    callback = rf.get("/callback/", {"code": "test-code", "state": params["state"][0]})
+    callback.session = request.session
+    monkeypatch.setattr(sso, "_get_or_create_org_oidc_social_app", lambda *args: app)
+    monkeypatch.setattr(sso, "login", Mock())
+    monkeypatch.setattr(sso, "user_has_active_totp", lambda user: requires_totp)
+    monkeypatch.setattr(sso, "OrganisationSSOProvider", Mock())
+    sso.OrganisationSSOProvider.objects.get.return_value = provider
+    monkeypatch.setattr(
+        sso, "_complete_login_bypassing_allauth", lambda *args, **kwargs: login.user
+    )
+    login.user.userId = "fixture-user"
+    monkeypatch.setattr(sso, "_post_login_redirect_path", lambda *args: "/")
+    exchange = Mock(return_value={**id_token(), "access_token": "fixture-token"})
+    monkeypatch.setattr(sso, "oidc_json", exchange)
+
+    response = sso.SSOCallbackView().get(callback, f"org-{provider_type}")
+
+    assert exchange.call_args.kwargs["data"]["code_verifier"]
+    if requires_totp:
+        assert response.url.endswith("/login/mfa")
+        assert callback.session["mfa_pending_sso_provider_id"] == org_oidc_session_proof(provider)
+    else:
+        assert response.url.endswith("/")
+        assert callback.session["auth_sso_provider_id"] == org_oidc_session_proof(provider)
+
     claims["email_verified"] = False
+    request.session["sso_nonce"] = claims["nonce"]
     with pytest.raises(ValueError, match="verify the user's email"):
         org_oidc.org_oidc_login(request, app, discovery, id_token())
 
@@ -75,3 +112,23 @@ def test_org_oidc_rejects_untrusted_private_hosts(settings, monkeypatch):
     ])
     with pytest.raises(ValueError, match="restricted network"):
         org_oidc.oidc_json("GET", "https://sso.example.com/realm")
+
+
+
+def test_org_oidc_callback_reuses_existing_social_app(monkeypatch):
+    provider = SimpleNamespace(pk="config-1", provider_type="keycloak")
+    config = {"provider_id": "org-keycloak:fixture-namespace", "client_id": "libreseal"}
+    providers = Mock()
+    monkeypatch.setattr(sso, "OrganisationSSOProvider", providers)
+    monkeypatch.setattr(sso.transaction, "atomic", nullcontext)
+    app = SocialApp()
+    apps = Mock()
+    apps.objects.filter.return_value.order_by.return_value.first.return_value = app
+    monkeypatch.setattr(sso, "SocialApp", apps)
+
+    assert sso._get_or_create_org_oidc_social_app(provider, config) is app
+
+    providers.objects.select_for_update.return_value.get.assert_called_once_with(pk="config-1")
+    apps.objects.filter.assert_called_once_with(provider="openid_connect", **config)
+    apps.objects.filter.return_value.order_by.assert_called_once_with("pk")
+    apps.objects.create.assert_not_called()
