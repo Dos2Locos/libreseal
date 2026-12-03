@@ -31,6 +31,7 @@ describe('providerMeta', () => {
       'jumpcloud-oidc',
       'okta-oidc',
       'authentik',
+      'keycloak',
       'authelia',
     ]
     backendProviderIds.forEach((id) => {

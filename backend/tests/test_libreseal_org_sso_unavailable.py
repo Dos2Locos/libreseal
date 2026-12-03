@@ -1,23 +1,18 @@
-"""Org-level SSO (Entra ID / Okta) is not available in LibreSeal by default."""
-
-from unittest.mock import MagicMock
+"""Only the LibreSeal organisation OIDC providers are available."""
 
 import pytest
-from graphql import GraphQLError
 
-from api.utils.sso import ORG_SSO_PROVIDER_REGISTRY, get_org_provider_meta
+from api.utils.sso import get_org_provider_meta
 
 
-@pytest.mark.parametrize("provider_type", sorted(ORG_SSO_PROVIDER_REGISTRY))
-def test_org_provider_meta_unavailable(provider_type):
+@pytest.mark.parametrize("provider_type", ["entra_id", "okta", "unknown"])
+def test_legacy_org_provider_unavailable(provider_type):
     assert get_org_provider_meta(provider_type) is None
 
 
-def test_sso_entitlement_refused():
-    from backend.graphene.mutations.sso import _check_sso_entitlement
-
-    with pytest.raises(GraphQLError, match="not available in LibreSeal"):
-        _check_sso_entitlement(MagicMock())
+@pytest.mark.parametrize("provider_type", ["authentik", "keycloak"])
+def test_libreseal_org_provider_available(provider_type):
+    assert get_org_provider_meta(provider_type)["org_oidc"] is True
 
 
 def test_instance_registry_references_no_enterprise_adapters():

@@ -173,6 +173,14 @@ SOCIALACCOUNT_PROVIDERS = {
         },
         "SCOPE": ["openid", "email", "profile"],
     },
+    "keycloak": {
+        "APP": {
+            "client_id": os.getenv("KEYCLOAK_CLIENT_ID"),
+            "secret": get_secret("KEYCLOAK_CLIENT_SECRET"),
+            "settings": {"issuer": os.getenv("KEYCLOAK_ISSUER", "").strip().rstrip("/")},
+        },
+        "SCOPE": ["openid", "email", "profile"],
+    },
     "authelia": {
         "APP": {
             "client_id": os.getenv("AUTHELIA_CLIENT_ID"),
@@ -468,6 +476,12 @@ SLACK_WEBHOOK_URI = f"https://hooks.slack.com/services/{os.getenv('SLACK_NOTIFIE
 # Whether the app is self-hosted or cloud-hosted
 # Value should be either 'self' or 'cloud'
 APP_HOST = os.getenv("APP_HOST", "self")
+ORG_SSO_TRUSTED_HOSTS = {
+    host.strip().lower()
+    for host in os.getenv("ORG_SSO_TRUSTED_HOSTS", "").split(",")
+    if host.strip()
+}
+
 
 
 # Networks allowed to set X-Real-IP / X-Forwarded-For (comma-separated CIDRs).

@@ -190,6 +190,13 @@ class OrganisationSSOProvider(models.Model):
 
     class Meta:
         unique_together = [("organisation", "provider_type")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organisation"],
+                condition=models.Q(enabled=True, provider_type__in=("authentik", "keycloak")),
+                name="one_enabled_builtin_sso_provider_per_org",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.name} ({self.organisation.name})"

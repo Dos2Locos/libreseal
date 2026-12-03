@@ -2,6 +2,7 @@
 
 Free, self-hosted secrets management for homelabs and small teams — web UI, REST/GraphQL API, a CLI and agent skills, with end-to-end encryption.
 
+[Project homepage](https://dos2locos.github.io/libreseal/) · [Latest release](https://github.com/Dos2Locos/libreseal/releases/latest)
 > **LibreSeal is an independent community fork of [Phase Console](https://github.com/phasehq/console).** It is not affiliated with, sponsored by or endorsed by Phase or Phi Security Inc. See [Relationship with Phase](#relationship-with-phase).
 
 ## Status
@@ -15,8 +16,9 @@ Free, self-hosted secrets management for homelabs and small teams — web UI, RE
 | REST API (`/service/public/v1/`) and GraphQL | ✅ (unchanged contracts) |
 | End-to-end encryption, account recovery phrase, optional server-side encryption (SSE) | ✅ |
 | Third-party syncs (GitHub, GitLab, AWS, GCP, Azure, Vault, Cloudflare, …) | Inherited, not re-verified |
-| Sign-in: email/password, Google, GitHub, GitLab, Authentik, Authelia | ✅ password verified; OAuth/OIDC inherited |
-| Dynamic secrets, secret rotation, log streams, SCIM, org-level OIDC SSO (Entra ID, Okta, JumpCloud, Google OIDC, GitHub Enterprise) | ❌ Not available (see [Limitations](#compatibility-and-limitations)) |
+| Sign-in: email/password, Google, GitHub, GitLab, Authentik, Keycloak, Authelia | See [Configuration](#configuration) |
+| Organisation OIDC SSO with Authentik and Keycloak | Available in Access → SSO → OIDC Providers |
+| Dynamic secrets, secret rotation, log streams, SCIM, legacy Enterprise SSO adapters | ❌ Not available (see [Limitations](#compatibility-and-limitations)) |
 | Network access policies (IP/CIDR allow-lists) | ✅ Clean-room implementation, enforced on UI, GraphQL and REST |
 | Kubernetes / Helm | ❌ Not adapted yet |
 
@@ -90,9 +92,30 @@ To keep building from source instead, add `-f docker-compose.yml -f docker-compo
 
 ### Configuration
 
-All settings live in `.env` (template: [`.env.example`](.env.example)). Key variables: `HOST`, `PUBLIC_URL`, `HTTP_PORT`, `HTTPS_PORT`, `ENABLE_PASSWORD_AUTH`, `NGINX_REAL_IP_FROM` (see [Network access policies](#network-access-policies)), `SSO_PROVIDERS` (`google`, `github`, `gitlab`, `authentik`, `authelia`) and their credentials, optional `SMTP_*`. Never commit `.env`.
+All settings live in `.env` (template: [`.env.example`](.env.example)). Key variables: `HOST`, `PUBLIC_URL`, `HTTP_PORT`, `HTTPS_PORT`, `ENABLE_PASSWORD_AUTH`, `NGINX_REAL_IP_FROM` (see [Network access policies](#network-access-policies)), `SSO_PROVIDERS` (`google`, `github`, `gitlab`, `authentik`, `keycloak`, `authelia`) and their credentials, optional `SMTP_*`. Never commit `.env`.
 
 Set `REQUIRE_PASSWORD_SIGNUP_INVITE=true` to require a valid, unexpired organisation invitation addressed to the registration email. Enable it after creating your first account and organisation. It applies to new password accounts and leaves password login, password recovery and SSO flows unchanged.
+
+#### Organisation sign-in with Authentik or Keycloak
+
+In **Access → SSO → OIDC Providers**, select Authentik or Keycloak. Create a confidential client in your identity provider, enable the authorization code flow with PKCE (S256), and copy the exact redirect URI shown by LibreSeal. Enter the issuer from the discovery document, client ID and client secret, then save and activate the provider. Configure RS256 ID tokens with the `openid`, `email` and `profile` scopes and a verified email claim.
+
+Existing members first link the provider in **Account → Sign-in methods**. Use **Test SSO** or sign in with the linked provider before enabling enforcement. The organisation configuration takes effect without restarting the server. Organisation and instance providers use separate callback URIs.
+
+OIDC endpoints must use HTTPS. For an identity provider on a private network, the instance operator can set `ORG_SSO_TRUSTED_HOSTS` to the exact DNS hostnames used by its discovery, token and signing-key endpoints. Restart the backend after changing this trust setting. TLS certificate verification remains enabled.
+
+#### Instance sign-in with Authentik or Keycloak
+
+Create a confidential OpenID Connect client with the authorization code flow and scopes `openid`, `email`, and `profile`. Register the exact redirect URI below, substituting your LibreSeal `PUBLIC_URL` for `https://secrets.example.com`.
+
+| Provider | Redirect URI | Variables in `.env` |
+| --- | --- | --- |
+| Authentik | `https://secrets.example.com/api/auth/callback/authentik` | `AUTHENTIK_URL` (server base URL), `AUTHENTIK_APP_SLUG` (application slug), `AUTHENTIK_CLIENT_ID`, `AUTHENTIK_CLIENT_SECRET` |
+| Keycloak | `https://secrets.example.com/api/auth/callback/keycloak` | `KEYCLOAK_ISSUER` (public realm URL, e.g. `https://sso.example.com/realms/my-realm`), `KEYCLOAK_CLIENT_ID`, `KEYCLOAK_CLIENT_SECRET` |
+
+In Authentik, attach the provider to the application and select a signing key so it issues RS256 ID tokens. In Keycloak, enable **Client authentication** and **Standard flow**, use **Client ID and Secret** authentication, and use RS256 ID tokens. The realm must include the user's email and `email_verified: true` in the ID token. Enable email verification in the realm or verify the user's address through your identity administration process. Use a single stable realm for Keycloak identities linked to LibreSeal.
+
+Set `SSO_PROVIDERS=authentik`, `SSO_PROVIDERS=keycloak`, or `SSO_PROVIDERS=authentik,keycloak`. Use a LibreSeal build that includes your provider and rerun `docker compose up -d` so the frontend and backend pick up the configuration. The backend needs HTTPS access to the provider's discovery, token, and signing-key endpoints. Keep `ENABLE_PASSWORD_AUTH=true` while testing a complete sign-in in a separate session.
 
 
 ## CLI
@@ -181,7 +204,7 @@ A restore needs the dump **and the same `.env`** (`SERVER_SECRET`, `SECRET_KEY`,
 ## Compatibility and limitations
 
 - **API, token formats and cryptography are unchanged** from Phase Console v2.77.2; existing Phase SDKs and the Phase CLI should keep working (only the `libreseal` CLI is verified).
-- **Removed proprietary code.** Upstream ships some features only under the *Phase Console Enterprise License* (`ee/` directories): dynamic secrets, secret rotation, log streams, SCIM, organisation-level OIDC SSO, license activation and billing. LibreSeal does not contain that code; the UI shows these features as *not available* and their APIs return 404 or an explicit error. Re-implementations will only be accepted as clean-room work (written without consulting `ee/` sources), each in its own OpenSpec change.
+- **Removed proprietary code.** Upstream ships some features only under the *Phase Console Enterprise License* (`ee/` directories): dynamic secrets, secret rotation, log streams, SCIM, the legacy Enterprise SSO adapters, license activation and billing. LibreSeal does not contain that code; the UI shows these features as *not available* and their APIs return 404 or an explicit error. Re-implementations will only be accepted as clean-room work (written without consulting `ee/` sources), each in its own OpenSpec change.
 - **Migrating from Phase**: restore a Phase `pg_dump` with `libreseal-restore.sh` using the original `SECRET_KEY`/`SERVER_SECRET`. Remove dynamic and rotating secrets in Phase first (revoking their credentials): LibreSeal cannot serve them nor revoke their credentials. Clients that request dynamic secrets get an explicit error in environments that still hold them, and deleting an app, environment or folder that holds live credentials is refused. `docker compose exec backend python manage.py libreseal_remove_legacy_credentials` lists them and, once the credentials are revoked at the provider, removes them (`--yes --credentials-revoked`).
 - **No plans or quotas.** The `plan` fields remain in the database/GraphQL schema for compatibility only.
 - **No telemetry.** The UI only talks to your server (verified by capturing browser and container traffic with password sign-in); Next.js telemetry is disabled. Exception: users who sign in with Google, GitHub or GitLab have their profile picture loaded from that provider (`lh3.googleusercontent.com`, `avatars.githubusercontent.com`, `gitlab.com`, the only external image origins allowed by the CSP). Third-party syncs and OAuth providers you configure obviously contact their services.

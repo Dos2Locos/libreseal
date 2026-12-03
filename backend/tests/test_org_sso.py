@@ -18,18 +18,11 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _enable_org_sso_for_tests():
-    """Org-level SSO is unavailable in LibreSeal (upstream adapters are
-    Enterprise-licensed), but the MIT orchestration code is kept for a future
-    clean-room adapter. Enable the feature flag here so that code stays tested;
-    ``tests/test_libreseal_org_sso_unavailable.py`` covers the default."""
-    from backend import edition
+def _enable_legacy_provider_metadata_for_tests():
+    """Exercise inherited orchestration with mocked legacy providers."""
+    from api.utils import sso
 
-    with patch.object(
-        edition,
-        "ENABLED_FEATURES",
-        edition.ENABLED_FEATURES | {edition.Feature.ENTERPRISE_SSO},
-    ):
+    with patch.object(sso, "SUPPORTED_ORG_SSO_TYPES", tuple(sso.ORG_SSO_PROVIDER_REGISTRY)):
         yield
 
 
@@ -268,18 +261,19 @@ class CreateSSOProviderMutationTest(unittest.TestCase):
         info = MagicMock()
         info.context.user = MagicMock()
 
-        result = CreateOrganisationSSOProviderMutation.mutate(
-            None,
-            info,
-            org_id="org-1",
-            provider_type="entra_id",
-            name="Contoso Entra",
-            config={
-                "tenant_id": "72f988bf-86f1-41af-91ab-2d7cd011db47",
-                "client_id": "6731de76-14a6-49ae-97bc-6eba6914391e",
-                "client_secret": "ph:v1:abc:ciphertext",
-            },
-        )
+        with patch("backend.graphene.mutations.sso._check_oidc_discovery"):
+            result = CreateOrganisationSSOProviderMutation.mutate(
+                None,
+                info,
+                org_id="org-1",
+                provider_type="entra_id",
+                name="Contoso Entra",
+                config={
+                    "tenant_id": "72f988bf-86f1-41af-91ab-2d7cd011db47",
+                    "client_id": "6731de76-14a6-49ae-97bc-6eba6914391e",
+                    "client_secret": "ph:v1:abc:ciphertext",
+                },
+            )
 
         self.assertEqual(result.provider_id, "new-id")
         mock_provider_cls.objects.create.assert_called_once()
@@ -373,6 +367,7 @@ class UpdateSSOProviderMutationTest(unittest.TestCase):
         from backend.graphene.mutations.sso import UpdateOrganisationSSOProviderMutation
 
         provider = MagicMock()
+        provider.provider_type = "entra_id"
         provider.config = {}
         provider.organisation = MagicMock()
         provider.organisation.plan = "EN"  # Enterprise plan required for SSO
@@ -431,7 +426,7 @@ class UpdateOrgSecurityMutationTest(unittest.TestCase):
 
         org = MagicMock()
         mock_org_cls.objects.get.return_value = org
-        mock_provider_cls.objects.filter.return_value.exists.return_value = False
+        mock_provider_cls.objects.filter.return_value.first.return_value = None
 
         info = MagicMock()
         info.context.user = MagicMock()
@@ -441,22 +436,26 @@ class UpdateOrgSecurityMutationTest(unittest.TestCase):
                 None, info, org_id="org-1", require_sso=True
             )
 
-    @patch("backend.graphene.mutations.sso.django_logout")
     @patch("backend.graphene.mutations.sso.OrganisationSSOProvider")
     @patch("backend.graphene.mutations.sso.Organisation")
     @patch("backend.graphene.mutations.sso.user_has_permission", return_value=True)
     def test_enforce_sso_with_active_provider(
-        self, mock_perm, mock_org_cls, mock_provider_cls, mock_logout
+        self, mock_perm, mock_org_cls, mock_provider_cls
     ):
         from backend.graphene.mutations.sso import UpdateOrganisationSecurityMutation
 
         org = MagicMock()
         mock_org_cls.objects.get.return_value = org
-        mock_provider_cls.objects.filter.return_value.exists.return_value = True
+        org.id = "org-1"
+        mock_provider_cls.objects.filter.return_value.first.return_value.id = "provider-1"
 
         info = MagicMock()
         info.context.user = MagicMock()
-        info.context.session = {"auth_method": "sso"}
+        info.context.session = {
+            "auth_method": "sso",
+            "auth_sso_provider_id": "provider-1",
+            "auth_sso_org_id": "org-1",
+        }
 
         result = UpdateOrganisationSecurityMutation.mutate(
             None, info, org_id="org-1", require_sso=True
@@ -466,48 +465,49 @@ class UpdateOrgSecurityMutationTest(unittest.TestCase):
         self.assertTrue(org.require_sso)
         org.save.assert_called_once()
 
-    @patch("backend.graphene.mutations.sso.django_logout")
     @patch("backend.graphene.mutations.sso.OrganisationSSOProvider")
     @patch("backend.graphene.mutations.sso.Organisation")
     @patch("backend.graphene.mutations.sso.user_has_permission", return_value=True)
-    def test_enforce_sso_invalidates_password_admin_session(
-        self, mock_perm, mock_org_cls, mock_provider_cls, mock_logout
+    def test_enforce_sso_refuses_password_admin_session(
+        self, mock_perm, mock_org_cls, mock_provider_cls
     ):
-        """Admin enforcing SSO from a password session is logged out so they
-        must re-auth via SSO (no half-state where this session still works)."""
+        from graphql import GraphQLError
         from backend.graphene.mutations.sso import UpdateOrganisationSecurityMutation
 
         org = MagicMock()
         mock_org_cls.objects.get.return_value = org
-        mock_provider_cls.objects.filter.return_value.exists.return_value = True
+        org.id = "org-1"
+        mock_provider_cls.objects.filter.return_value.first.return_value.id = "provider-1"
 
         info = MagicMock()
         info.context.session = {"auth_method": "password"}
 
-        result = UpdateOrganisationSecurityMutation.mutate(
-            None, info, org_id="org-1", require_sso=True
-        )
+        with self.assertRaisesRegex(GraphQLError, "Sign in with the active"):
+            UpdateOrganisationSecurityMutation.mutate(
+                None, info, org_id="org-1", require_sso=True
+            )
+        org.save.assert_not_called()
 
-        self.assertTrue(result.ok)
-        self.assertTrue(result.session_invalidated)
-        mock_logout.assert_called_once_with(info.context)
-
-    @patch("backend.graphene.mutations.sso.django_logout")
     @patch("backend.graphene.mutations.sso.OrganisationSSOProvider")
     @patch("backend.graphene.mutations.sso.Organisation")
     @patch("backend.graphene.mutations.sso.user_has_permission", return_value=True)
     def test_enforce_sso_keeps_sso_admin_session(
-        self, mock_perm, mock_org_cls, mock_provider_cls, mock_logout
+        self, mock_perm, mock_org_cls, mock_provider_cls
     ):
         """Admin enforcing SSO from an already-SSO session is not logged out."""
         from backend.graphene.mutations.sso import UpdateOrganisationSecurityMutation
 
         org = MagicMock()
         mock_org_cls.objects.get.return_value = org
-        mock_provider_cls.objects.filter.return_value.exists.return_value = True
+        org.id = "org-1"
+        mock_provider_cls.objects.filter.return_value.first.return_value.id = "provider-1"
 
         info = MagicMock()
-        info.context.session = {"auth_method": "sso"}
+        info.context.session = {
+            "auth_method": "sso",
+            "auth_sso_provider_id": "provider-1",
+            "auth_sso_org_id": "org-1",
+        }
 
         result = UpdateOrganisationSecurityMutation.mutate(
             None, info, org_id="org-1", require_sso=True
@@ -515,14 +515,12 @@ class UpdateOrgSecurityMutationTest(unittest.TestCase):
 
         self.assertTrue(result.ok)
         self.assertFalse(result.session_invalidated)
-        mock_logout.assert_not_called()
 
-    @patch("backend.graphene.mutations.sso.django_logout")
     @patch("backend.graphene.mutations.sso.OrganisationSSOProvider")
     @patch("backend.graphene.mutations.sso.Organisation")
     @patch("backend.graphene.mutations.sso.user_has_permission", return_value=True)
     def test_disable_enforcement_does_not_logout(
-        self, mock_perm, mock_org_cls, mock_provider_cls, mock_logout
+        self, mock_perm, mock_org_cls, mock_provider_cls
     ):
         """Turning enforcement OFF must not log out the admin."""
         from backend.graphene.mutations.sso import UpdateOrganisationSecurityMutation
@@ -539,7 +537,6 @@ class UpdateOrgSecurityMutationTest(unittest.TestCase):
 
         self.assertTrue(result.ok)
         self.assertFalse(result.session_invalidated)
-        mock_logout.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

@@ -164,7 +164,9 @@ class OrganisationType(DjangoObjectType):
     def resolve_sso_providers(self, info):
         if not user_has_permission(info.context.user, "read", "SSO", self):
             return []
-        return self.sso_providers.all()
+        from api.utils.sso import SUPPORTED_ORG_SSO_TYPES
+
+        return self.sso_providers.filter(provider_type__in=SUPPORTED_ORG_SSO_TYPES)
 
     @staticmethod
     def _get_member(org, info):

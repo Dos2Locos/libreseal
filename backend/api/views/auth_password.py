@@ -27,6 +27,7 @@ from rest_framework.throttling import AnonRateThrottle
 from api.views.sso import _check_email_domain_allowed
 from api.utils.mfa import user_has_active_totp
 from api.utils.reauth import stamp_auth_time
+from api.utils.sso import get_org_provider_meta
 
 
 from django.db.models import Q
@@ -547,11 +548,15 @@ def email_check(request):
         )
 
     def _query(filter_q):
-        return list(
+        providers = (
             OrganisationSSOProvider.objects.filter(filter_q, enabled=True)
             .select_related("organisation")
             .distinct()
         )
+        return [
+            provider for provider in providers
+            if get_org_provider_meta(provider.provider_type)
+        ]
 
     org_providers = []
     if invite_org_filter is not None:
