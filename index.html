@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="LibreSeal is an open-source, self-hosted secrets manager for homelabs and small teams.">
+  <meta name="theme-color" content="#101a17">
+  <title>LibreSeal — Self-hosted secrets management</title>
+  <link rel="icon" href="libreseal.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <header class="shell masthead">
+    <a class="brand" href="./"><span class="mark"><img src="libreseal.svg" alt="" width="24" height="24"></span>LibreSeal</a>
+    <nav aria-label="Main navigation">
+      <a href="#install">Install</a>
+      <a href="https://github.com/Dos2Locos/libreseal">GitHub <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+  <main>
+    <section class="shell hero" aria-labelledby="title">
+      <div>
+        <p class="eyebrow">Open source · Self-hosted</p>
+        <h1 id="title">Secrets management for <em>your infrastructure.</em></h1>
+        <p class="intro">Keep application secrets in one place, control who can access them and deliver them to your workloads. Built for homelabs and small teams.</p>
+        <div class="actions">
+          <a class="primary" href="#install">Get started <span aria-hidden="true">↓</span></a>
+          <a class="secondary" href="https://github.com/Dos2Locos/libreseal/releases">View releases <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
+      <aside class="summary" aria-label="LibreSeal capabilities">
+        <p class="eyebrow">LibreSeal</p>
+        <dl>
+          <div><dt>Store</dt><dd>Apps, environments and secret history</dd></div>
+          <div><dt>Control</dt><dd>Roles, service accounts and audit logs</dd></div>
+          <div><dt>Deliver</dt><dd>Web console, CLI and APIs</dd></div>
+        </dl>
+      </aside>
+    </section>
+    <section class="shell install" id="install" aria-labelledby="install-title">
+      <div>
+        <p class="eyebrow">Install</p>
+        <h2 id="install-title">Run LibreSeal with Docker Compose</h2>
+        <p>Download a release bundle, verify its checksum and extract it. In the extracted directory, generate the local configuration and start the services.</p>
+        <a class="inline-link" href="https://github.com/Dos2Locos/libreseal#quick-start-server">Read the deployment guide <span aria-hidden="true">↗</span></a>
+      </div>
+      <pre aria-label="Commands to start LibreSeal"><code>./scripts/libreseal-init.sh
+docker compose up -d</code></pre>
+    </section>
+    <section class="shell resources" aria-labelledby="resources-title">
+      <h2 id="resources-title">Documentation</h2>
+      <ul>
+        <li><a href="https://github.com/Dos2Locos/libreseal#configuration">Server configuration <span aria-hidden="true">↗</span></a><p>Sign-in methods, deployment settings and network policies.</p></li>
+        <li><a href="https://github.com/Dos2Locos/libreseal-cli">LibreSeal CLI <span aria-hidden="true">↗</span></a><p>Work with secrets from your terminal and automation.</p></li>
+        <li><a href="https://github.com/Dos2Locos/libreseal-skills">LibreSeal skills <span aria-hidden="true">↗</span></a><p>Guides for agents working with LibreSeal.</p></li>
+      </ul>
+    </section>
+  </main>
+  <footer class="shell footer">
+    <p>LibreSeal is an independent community fork of Phase Console.</p>
+    <a href="https://github.com/Dos2Locos/libreseal/blob/main/LICENSE">MIT license</a>
+  </footer>
+</body>
+</html>
