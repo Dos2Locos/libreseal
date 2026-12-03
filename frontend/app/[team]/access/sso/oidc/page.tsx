@@ -13,9 +13,9 @@ import { Alert } from '@/components/common/Alert'
 import { EmptyState } from '@/components/common/EmptyState'
 import GenericDialog from '@/components/common/GenericDialog'
 import { Button } from '@/components/common/Button'
-import { EntraIDSetup } from '@/components/access/sso/EntraIDSetup'
-import { OktaSetup } from '@/components/access/sso/OktaSetup'
-import { EntraIDLogo, OktaLogo } from '@/components/common/logos'
+import { OIDCProviderSetup } from '@/components/access/sso/OIDCProviderSetup'
+import { AuthentikLogo } from '@/components/common/logos'
+import { SiKeycloak } from 'react-icons/si'
 import CopyButton from '@/components/common/CopyButton'
 import { toast } from 'react-toastify'
 import { relativeTimeFromDates } from '@/utils/time'
@@ -25,15 +25,15 @@ import { useFeature } from '@/hooks/useFeature'
 import { FaBan, FaCheckCircle, FaShieldAlt, FaTrashAlt, FaPen, FaSignInAlt } from 'react-icons/fa'
 
 const PROVIDER_INFO = {
-  entra_id: {
-    name: 'Microsoft Entra ID',
-    description: 'OIDC authentication via Microsoft Entra ID (Azure AD)',
-    icon: EntraIDLogo,
+  authentik: {
+    name: 'Authentik',
+    description: 'OpenID Connect application',
+    icon: AuthentikLogo,
   },
-  okta: {
-    name: 'Okta',
-    description: 'OIDC authentication via Okta',
-    icon: OktaLogo,
+  keycloak: {
+    name: 'Keycloak',
+    description: 'OpenID Connect realm',
+    icon: SiKeycloak,
   },
 } as const
 
@@ -173,7 +173,7 @@ export default function OIDCPage(props: { params: Promise<{ team: string }> }) {
       <UnavailableFeature
         feature="enterprise_sso"
         title="OIDC Providers"
-        description="Organisation-level OIDC single sign-on (Microsoft Entra ID, Okta). Instance-wide sign-in with Authentik, Authelia, Google, GitHub or GitLab is configured through environment variables."
+        description="Configure Authentik or Keycloak for organisation sign-in."
       />
     )
   }
@@ -458,17 +458,11 @@ export default function OIDCPage(props: { params: Promise<{ team: string }> }) {
         }
         size="md"
       >
-        {setupProvider === 'entra_id' && (
-          <EntraIDSetup
-            orgId={organisation?.id || ''}
-            serverPublicKey={serverPublicKey}
-            existingProvider={editingProvider}
-            onSuccess={handleSetupSuccess}
-            onCancel={() => setupDialogRef.current?.closeModal()}
-          />
-        )}
-        {setupProvider === 'okta' && (
-          <OktaSetup
+        {setupProvider && (
+          <OIDCProviderSetup
+            key={editingProvider?.id ?? setupProvider}
+            providerType={setupProvider}
+            providerName={PROVIDER_INFO[setupProvider].name}
             orgId={organisation?.id || ''}
             serverPublicKey={serverPublicKey}
             existingProvider={editingProvider}
@@ -514,23 +508,14 @@ export default function OIDCPage(props: { params: Promise<{ team: string }> }) {
               Once enforced, this takes effect <span className="font-semibold">immediately</span>:
             </p>
             <ul className="list-disc list-inside space-y-1 text-zinc-600 dark:text-zinc-400">
-              <li>Password login will be disabled for all new and existing members.</li>
-              <li>Sign-in via other SSO providers (Google, GitHub, etc.) will also be disabled.</li>
-              <li>
-                All members will be required to authenticate via{' '}
-                <span className="font-semibold text-zinc-800 dark:text-zinc-200">
-                  {activeProvider?.name || 'your SSO provider'}
-                </span>
-                .
-              </li>
-              <li>Users are matched to their existing accounts by email address.</li>
+              <li>Members will need an SSO session from this organisation to access it.</li>
+              <li>Existing members must link the provider in Account → Sign-in methods.</li>
             </ul>
           </div>
 
           <Alert variant="info" icon>
             <p className="text-sm">
-              Before enforcing SSO, make sure you have tested the provider and signed in
-              successfully at least once.
+              Link your account and sign in with the active organisation provider before enforcing SSO.
             </p>
           </Alert>
 
@@ -543,8 +528,7 @@ export default function OIDCPage(props: { params: Promise<{ team: string }> }) {
                 className="size-4 mt-0.5 shrink-0"
               />
               <span>
-                I understand that enforcing SSO will end my current session. If I cannot sign back
-                in via SSO, I will be locked out of this organisation.
+                I understand that members must be able to sign in with this provider to access the organisation.
               </span>
             </label>
           </Alert>
@@ -581,8 +565,7 @@ export default function OIDCPage(props: { params: Promise<{ team: string }> }) {
                   <p>
                     Make sure you sign in with{' '}
                     <strong className="text-zinc-900 dark:text-zinc-100">{user?.email}</strong> at
-                    your identity provider. If you use a different email, a new account will be
-                    created and you will be logged out of your current session.
+                    your identity provider. Link this provider in Account → Sign-in methods before running this test.
                   </p>
                 </Alert>
               </div>

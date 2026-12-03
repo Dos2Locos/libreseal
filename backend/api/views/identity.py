@@ -7,7 +7,7 @@ import logging
 from api.models import AuditEvent, OrganisationMember, OrganisationSSOProvider, SCIMUser
 from api.utils.access.ip import get_client_ip
 from api.utils.audit_logging import log_audit_event
-from api.utils.sso import get_org_provider_meta
+from api.utils.sso import get_org_provider_meta, org_provider_id
 
 logger = logging.getLogger(__name__)
 
@@ -22,12 +22,14 @@ PROVIDER_DISPLAY_NAMES = {
     "jumpcloud-oidc": "JumpCloud",
     "okta-oidc": "Okta",
     "authentik": "Authentik",
+    "keycloak": "Keycloak",
     "authelia": "Authelia",
 }
 
 
 def provider_display_name(provider):
-    return PROVIDER_DISPLAY_NAMES.get(provider, provider)
+    label = provider.removeprefix("org-").split(":", 1)[0] if provider.startswith("org-") else provider
+    return PROVIDER_DISPLAY_NAMES.get(label, provider)
 
 
 def identity_email(extra_data):
@@ -72,7 +74,7 @@ def _org_provider_entries(user):
     for provider in providers:
         meta = get_org_provider_meta(provider.provider_type)
         if meta:
-            entries.append((provider, meta))
+            entries.append((provider, {**meta, "provider_id": org_provider_id(provider, meta)}))
     entries.sort(key=lambda entry: not entry[0].enabled)
     return entries
 

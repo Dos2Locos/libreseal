@@ -22,6 +22,7 @@ export const DEFAULT_ENABLED_FEATURES: readonly LibresealFeature[] = [
   'custom_environments',
   'custom_roles',
   'network_policies',
+  'enterprise_sso',
   'service_accounts',
   'teams',
 ]

@@ -2,6 +2,7 @@ import os
 import json
 import time
 import base64
+import hashlib
 import secrets
 import logging
 import threading
@@ -10,6 +11,7 @@ from urllib.parse import urlencode, urlparse, quote
 
 from django.conf import settings
 from django.contrib.auth import login, get_user_model
+from django.db import transaction
 from django.http import JsonResponse
 from django.shortcuts import redirect
 from django.views import View
@@ -27,6 +29,8 @@ from allauth.socialaccount.models import (
 from api.models import OrganisationSSOProvider
 from api.utils.mfa import user_has_active_totp
 from api.utils.network import validate_url_is_safe
+from api.utils.org_oidc import discover_org_oidc, oidc_json, org_oidc_login
+from api.utils.sso import org_oidc_session_proof, org_provider_id
 from api.utils.reauth import (
     auth_fresh_until,
     is_safe_redirect_path,
@@ -125,6 +129,7 @@ def _get_oidc_endpoints(issuer):
         endpoints = {
             "authorize_url": authorize_url,
             "token_url": token_url,
+            "issuer": config.get("issuer"),
         }
         with _oidc_cache_lock:
             _oidc_cache[issuer] = {"endpoints": endpoints, "fetched_at": now}
@@ -221,6 +226,18 @@ def _build_provider_registry():
             "provider_id": "authentik",
             "token_auth_method": "client_secret_post",
         },
+        "keycloak": {
+            "issuer": (
+                providers.get("keycloak", {})
+                .get("APP", {})
+                .get("settings", {})
+                .get("issuer")
+            ),
+            "adapter_module": "api.authentication.providers.keycloak.views",
+            "adapter_class": "KeycloakOpenIDConnectAdapter",
+            "provider_id": "keycloak",
+            "token_auth_method": "client_secret_post",
+        },
         "authelia": {
             "issuer": os.getenv("AUTHELIA_URL", ""),
             "adapter_module": "api.authentication.providers.authelia.views",
@@ -240,6 +257,8 @@ def _build_provider_registry():
             app_cfg = apps[0] if apps else {}
 
         if not app_cfg.get("client_id"):
+            continue
+        if slug == "keycloak" and not app_cfg.get("secret"):
             continue
 
         issuer = oidc_cfg["issuer"]
@@ -345,6 +364,21 @@ def _get_or_create_social_app(config, *, org_config_id=None):
         if changed:
             app.save()
     return app
+
+
+def _get_or_create_org_oidc_social_app(org_provider, config):
+    # allauth does not put a unique constraint on these fields.
+    app_fields = {
+        "provider": "openid_connect",
+        "provider_id": config["provider_id"],
+        "client_id": config["client_id"],
+    }
+    with transaction.atomic():
+        OrganisationSSOProvider.objects.select_for_update().get(pk=org_provider.pk)
+        app = SocialApp.objects.filter(**app_fields).order_by("pk").first()
+        if app is None:
+            app = SocialApp.objects.create(name=org_provider.provider_type, **app_fields)
+        return app
 
 
 def _complete_login_bypassing_allauth(
@@ -931,7 +965,20 @@ class OrgSSOAuthorizeView(View):
             logger.warning(f"Org SSO authorize: no issuer for config {config_id}")
             return _authorize_fail(request, "sso_misconfigured")
 
-        endpoints = _get_oidc_endpoints(issuer)
+        if meta.get("org_oidc"):
+            try:
+                discovery = discover_org_oidc(issuer)
+            except Exception:
+                return _authorize_fail(request, "sso_discovery_failed")
+            endpoints = {
+                "authorize_url": discovery["authorization_endpoint"],
+                "token_url": discovery["token_endpoint"],
+            }
+            verifier = secrets.token_urlsafe(48)
+            request.session["sso_org_code_verifier"] = verifier
+            request.session["sso_org_provider_key"] = org_oidc_session_proof(org_provider)
+        else:
+            endpoints = _get_oidc_endpoints(issuer)
         if not endpoints:
             return _authorize_fail(request, "sso_discovery_failed")
 
@@ -983,6 +1030,11 @@ class OrgSSOAuthorizeView(View):
             "nonce": nonce,
         }
 
+        if meta.get("org_oidc"):
+            challenge = hashlib.sha256(verifier.encode("ascii")).digest()
+            params["code_challenge"] = base64.urlsafe_b64encode(challenge).rstrip(b"=").decode()
+            params["code_challenge_method"] = "S256"
+
         authorize_url = endpoints["authorize_url"]
         parsed = urlparse(authorize_url)
         if not parsed.scheme == "https" or not parsed.netloc:
@@ -1011,6 +1063,8 @@ class SSOAuthorizeView(View):
         # Clear any stale org-SSO marker from an abandoned org-level flow
         # so the callback dispatches as instance-level.
         request.session.pop("sso_org_config_id", None)
+        request.session.pop("sso_org_provider_key", None)
+        request.session.pop("sso_org_code_verifier", None)
 
         # ?intent=link: attach this IdP identity to the signed-in account
         # instead of signing in. Members only.
@@ -1026,7 +1080,9 @@ class SSOAuthorizeView(View):
 
         if config.get("is_oidc"):
             endpoints = _get_oidc_endpoints(config["issuer"])
-            if not endpoints:
+            if not endpoints or (
+                provider == "keycloak" and endpoints.get("issuer") != config["issuer"]
+            ):
                 return _authorize_fail(request, "sso_discovery_failed")
             authorize_url = endpoints["authorize_url"]
             request.session["sso_token_url"] = endpoints["token_url"]
@@ -1130,6 +1186,8 @@ class SSOCallbackView(View):
             return _fail("invalid_state")
         # State is single-use — drop it before anything else can fail.
         request.session.pop("sso_state", None)
+        org_provider_key = request.session.pop("sso_org_provider_key", None)
+        code_verifier = request.session.pop("sso_org_code_verifier", None)
 
         # Claim link mode only for the round trip that started it: the link
         # marker is bound to its initiating OAuth state. A concurrent login
@@ -1160,6 +1218,8 @@ class SSOCallbackView(View):
 
         # Check if this is an org-level SSO callback
         org_config_id = request.session.get("sso_org_config_id")
+        org_discovery = None
+        provider_proof = None
         if org_config_id:
             from api.utils.sso import get_org_sso_config
 
@@ -1175,6 +1235,21 @@ class SSOCallbackView(View):
                 return _fail("unsupported_provider")
 
             config = {**org_config, **adapter_info, "is_oidc": True}
+            if adapter_info.get("org_oidc"):
+                config["provider_id"] = org_provider_id(org_provider, adapter_info)
+                provider_proof = org_oidc_session_proof(org_provider)
+                if (
+                    provider != adapter_info["callback_slug"]
+                    or org_provider_key != provider_proof
+                    or not code_verifier
+                ):
+                    return _fail("sso_config_changed")
+                try:
+                    org_discovery = discover_org_oidc(org_config["issuer"])
+                except Exception:
+                    return _fail("sso_discovery_failed")
+                if request.session.get("sso_token_url") != org_discovery["token_endpoint"]:
+                    return _fail("sso_config_changed")
 
         elif provider not in SSO_PROVIDER_REGISTRY:
             return _fail("unknown_provider")
@@ -1196,13 +1271,17 @@ class SSOCallbackView(View):
         }
 
         try:
-            token_data = _exchange_code_for_token(
-                token_url,
-                token_payload,
-                config.get("token_auth_method", "client_secret_post"),
-                config["client_id"],
-                config["client_secret"],
-            )
+            if org_discovery is not None:
+                token_payload["code_verifier"] = code_verifier
+                token_data = oidc_json("POST", org_discovery["token_endpoint"], data=token_payload)
+            else:
+                token_data = _exchange_code_for_token(
+                    token_url,
+                    token_payload,
+                    config.get("token_auth_method", "client_secret_post"),
+                    config["client_id"],
+                    config["client_secret"],
+                )
         except Exception as e:
             logger.error(f"Token exchange failed for {provider}: {e}")
             return _fail("token_exchange_failed")
@@ -1219,21 +1298,25 @@ class SSOCallbackView(View):
                 # complete_login — no login happens in link mode.
                 request.sso_link_mode = True
 
-            adapter = _get_adapter_instance(config, request)
+            if org_discovery is None:
+                adapter = _get_adapter_instance(config, request)
 
-            # Use a persisted SocialApp so SocialToken ForeignKeys work.
-            # For org-level SSO, scope the SocialApp to the config_id so
-            # multiple orgs configuring the same provider_id don't
-            # overwrite each other's credentials.
-            app = _get_or_create_social_app(config, org_config_id=org_config_id)
+            # Persist the app before storing tokens against it.
+            if org_discovery is not None:
+                app = _get_or_create_org_oidc_social_app(org_provider, config)
+            else:
+                app = _get_or_create_social_app(config, org_config_id=org_config_id)
 
             token = SocialToken(token=access_token, app=app)
             if token_data.get("refresh_token"):
                 token.token_secret = token_data["refresh_token"]
 
-            social_login = adapter.complete_login(
-                request, app, token, response=token_data
-            )
+            if org_discovery is not None:
+                social_login = org_oidc_login(request, app, org_discovery, token_data)
+            else:
+                social_login = adapter.complete_login(
+                    request, app, token, response=token_data
+                )
             social_login.token = token
             social_login.state = SocialLogin.state_from_request(request)
 
@@ -1288,14 +1371,14 @@ class SSOCallbackView(View):
 
             # Resolve the SSO provider config to its org ID
             sso_org_id = None
-            sso_provider_id = None
+            sso_provider_proof = None
             if org_config_id:
                 try:
                     sso_provider_obj = OrganisationSSOProvider.objects.get(
                         id=org_config_id
                     )
                     sso_org_id = str(sso_provider_obj.organisation_id)
-                    sso_provider_id = str(sso_provider_obj.id)
+                    sso_provider_proof = provider_proof
                 except OrganisationSSOProvider.DoesNotExist:
                     pass
 
@@ -1321,8 +1404,8 @@ class SSOCallbackView(View):
                 set_mfa_pending(request.session, user, "sso")
                 if sso_org_id:
                     request.session["mfa_pending_sso_org_id"] = sso_org_id
-                if sso_provider_id:
-                    request.session["mfa_pending_sso_provider_id"] = sso_provider_id
+                if sso_provider_proof:
+                    request.session["mfa_pending_sso_provider_id"] = sso_provider_proof
                 request.session["mfa_pending_return_to"] = dest
                 for key in sso_session_keys:
                     request.session.pop(key, None)
@@ -1336,8 +1419,12 @@ class SSOCallbackView(View):
             stamp_auth_time(request)
             if sso_org_id:
                 request.session["auth_sso_org_id"] = sso_org_id
-            if sso_provider_id:
-                request.session["auth_sso_provider_id"] = sso_provider_id
+            else:
+                request.session.pop("auth_sso_org_id", None)
+            if sso_provider_proof:
+                request.session["auth_sso_provider_id"] = sso_provider_proof
+            else:
+                request.session.pop("auth_sso_provider_id", None)
 
             for key in sso_session_keys:
                 request.session.pop(key, None)

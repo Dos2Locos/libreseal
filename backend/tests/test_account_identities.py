@@ -20,18 +20,10 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _enable_org_sso_for_tests():
-    """Org-level SSO is unavailable in LibreSeal (upstream adapters are
-    Enterprise-licensed), but the MIT orchestration code is kept for a future
-    clean-room adapter. Enable the feature flag here so that code stays tested;
-    ``tests/test_libreseal_org_sso_unavailable.py`` covers the default."""
-    from backend import edition
+def _enable_legacy_provider_metadata_for_tests():
+    from api.utils import sso
 
-    with patch.object(
-        edition,
-        "ENABLED_FEATURES",
-        edition.ENABLED_FEATURES | {edition.Feature.ENTERPRISE_SSO},
-    ):
+    with patch.object(sso, "SUPPORTED_ORG_SSO_TYPES", tuple(sso.ORG_SSO_PROVIDER_REGISTRY)):
         yield
 
 

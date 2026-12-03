@@ -22,6 +22,7 @@ class GenericOpenIDConnectAdapter(OAuth2Adapter):
     provider_id = None
     oidc_config_url = None
     default_config = None
+    expected_issuer = None
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -34,9 +35,13 @@ class GenericOpenIDConnectAdapter(OAuth2Adapter):
 
             self._assert_url_safe(self.oidc_config_url)
             oidc_config_response = requests.get(
-                self.oidc_config_url, allow_redirects=False
+                self.oidc_config_url, allow_redirects=False, timeout=10
             )
+            oidc_config_response.raise_for_status()
             oidc_config = oidc_config_response.json()
+            issuer = oidc_config["issuer"]
+            if self.expected_issuer is not None and issuer != self.expected_issuer:
+                raise OAuth2Error("OIDC discovery issuer does not match the configured issuer")
 
             token_endpoint = oidc_config["token_endpoint"]
             jwks_uri = oidc_config["jwks_uri"]
@@ -52,7 +57,7 @@ class GenericOpenIDConnectAdapter(OAuth2Adapter):
             self.authorize_url = oidc_config["authorization_endpoint"]
             self.profile_url = userinfo_endpoint
             self.jwks_url = jwks_uri
-            self.issuer = oidc_config["issuer"]
+            self.issuer = issuer
         except Exception as e:
             logger.error(f"Failed to fetch OIDC configuration: {e}")
             if not self.default_config:

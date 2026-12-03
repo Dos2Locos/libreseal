@@ -1,5 +1,4 @@
 from django.conf import settings
-from django.contrib.auth import logout as django_logout
 from django.utils import timezone
 
 from api.models import (
@@ -10,12 +9,14 @@ from api.models import (
 from api.utils.access.permissions import user_has_permission
 from api.utils.network import validate_url_is_safe
 from api.utils.sso import (
-    ORG_SSO_PROVIDER_REGISTRY,
+    SUPPORTED_ORG_SSO_TYPES,
     get_org_provider_meta,
+    org_oidc_session_proof,
     resolve_issuer,
     validate_provider_config,
 )
 from django.core.exceptions import ValidationError
+from django.db import transaction
 import graphene
 import logging
 from graphql import GraphQLError
@@ -28,11 +29,19 @@ CLOUD_HOSTED = settings.APP_HOST == "cloud"
 
 
 def _check_sso_entitlement(org):
-    """Org-level SSO is not available in LibreSeal (upstream adapters are
-    Enterprise-licensed). Configuration is refused so no admin is led to
-    believe SSO enforcement is active."""
+    """Require the edition to support organisation SSO."""
     if not feature_enabled(Feature.ENTERPRISE_SSO):
         raise GraphQLError(unavailable_message(Feature.ENTERPRISE_SSO))
+
+
+def _set_sso_enforcement(org, require_sso):
+    from backend.graphene.middleware import OrgSSOEnforcementMiddleware
+
+    org.require_sso = require_sso
+    org.save(update_fields=["require_sso", "updated_at"])
+    transaction.on_commit(
+        lambda: OrgSSOEnforcementMiddleware.invalidate_decision(org.id)
+    )
 
 
 def _check_oidc_discovery(provider_type, config):
@@ -46,6 +55,20 @@ def _check_oidc_discovery(provider_type, config):
     issuer = resolve_issuer(provider_type, config)
     if not issuer:
         raise ValueError("Unsupported provider type")
+
+    meta = get_org_provider_meta(provider_type)
+    if meta.get("org_oidc"):
+        from api.utils.org_oidc import discover_org_oidc
+
+        try:
+            discover_org_oidc(issuer)
+        except Exception as e:
+            logger.warning("Organisation OIDC discovery failed: %s", type(e).__name__)
+            raise ValueError(
+                "Could not validate OIDC discovery. Use the exact issuer URL "
+                "reported by the provider and ensure its HTTPS endpoint is reachable."
+            ) from e
+        return
 
     if CLOUD_HOSTED:
         try:
@@ -165,12 +188,35 @@ class UpdateOrganisationSSOProviderMutation(graphene.Mutation):
 
         _check_sso_entitlement(provider.organisation)
 
+        if not get_org_provider_meta(provider.provider_type):
+            raise GraphQLError("Unsupported provider type")
+
+        with transaction.atomic():
+            # Serialize changes to the active provider and enforcement.
+            org = Organisation.objects.select_for_update().get(id=provider.organisation_id)
+            provider = OrganisationSSOProvider.objects.get(id=provider_id)
+            provider.organisation = org
+            return cls._update(user, provider, name, config, enabled)
+
+    @classmethod
+    def _update(cls, user, provider, name, config, enabled):
+        provider_id = provider.id
         member = OrganisationMember.objects.get(
             user=user, organisation=provider.organisation, deleted_at=None
         )
 
         if name is not None:
             provider.name = name
+
+        if (
+            provider.provider_type in SUPPORTED_ORG_SSO_TYPES
+            and provider.organisation.require_sso
+            and (
+                (enabled and not provider.enabled)
+                or (provider.enabled and config is not None)
+            )
+        ):
+            raise GraphQLError("Disable SSO enforcement before changing the active provider.")
 
         if config is not None:
             existing_config = provider.config.copy()
@@ -207,20 +253,15 @@ class UpdateOrganisationSSOProviderMutation(graphene.Mutation):
                 # inactive. The admin can re-enforce after (re-)activating.
                 still_has_active = (
                     OrganisationSSOProvider.objects.filter(
-                        organisation=provider.organisation, enabled=True
+                        organisation=provider.organisation,
+                        enabled=True,
+                        provider_type__in=SUPPORTED_ORG_SSO_TYPES,
                     )
                     .exclude(id=provider_id)
                     .exists()
                 )
                 if not still_has_active:
-                    provider.organisation.require_sso = False
-                    provider.organisation.save()
-                    from backend.graphene.middleware import (
-                        OrgSSOEnforcementMiddleware,
-                    )
-                    OrgSSOEnforcementMiddleware.invalidate_decision(
-                        provider.organisation_id
-                    )
+                    _set_sso_enforcement(provider.organisation, False)
             provider.enabled = enabled
 
         provider.updated_by = member
@@ -248,16 +289,12 @@ class DeleteOrganisationSSOProviderMutation(graphene.Mutation):
                 "You don't have the permissions required to delete SSO in this organisation"
             )
 
-        # If this was the active provider and SSO was enforced, turn off enforcement
-        if provider.enabled and provider.organisation.require_sso:
-            provider.organisation.require_sso = False
-            provider.organisation.save()
-            from backend.graphene.middleware import OrgSSOEnforcementMiddleware
-            OrgSSOEnforcementMiddleware.invalidate_decision(
-                provider.organisation_id
-            )
-
-        provider.delete()
+        with transaction.atomic():
+            org = Organisation.objects.select_for_update().get(id=provider.organisation_id)
+            provider = OrganisationSSOProvider.objects.get(id=provider_id)
+            if provider.enabled and org.require_sso:
+                _set_sso_enforcement(org, False)
+            provider.delete()
 
         return DeleteOrganisationSSOProviderMutation(ok=True)
 
@@ -315,32 +352,26 @@ class UpdateOrganisationSecurityMutation(graphene.Mutation):
                 "You don't have the permissions required to update SSO settings"
             )
 
-        if require_sso:
-            # Must have at least one enabled SSO provider
-            if not OrganisationSSOProvider.objects.filter(
-                organisation=org, enabled=True
-            ).exists():
-                raise GraphQLError(
-                    "Cannot enforce SSO without an active SSO provider"
-                )
+        with transaction.atomic():
+            org = Organisation.objects.select_for_update().get(id=org_id)
+            if require_sso:
+                active = OrganisationSSOProvider.objects.filter(
+                    organisation=org,
+                    enabled=True,
+                    provider_type__in=SUPPORTED_ORG_SSO_TYPES,
+                ).first()
+                if not active:
+                    raise GraphQLError("Cannot enforce SSO without an active SSO provider")
+                session = info.context.session
+                if (
+                    session.get("auth_method") != "sso"
+                    or session.get("auth_sso_provider_id") != org_oidc_session_proof(active)
+                    or session.get("auth_sso_org_id") != str(org.id)
+                ):
+                    raise GraphQLError(
+                        "Sign in with the active organisation provider before enforcing SSO."
+                    )
 
-        org.require_sso = require_sso
-        org.save()
+            _set_sso_enforcement(org, require_sso)
 
-        from backend.graphene.middleware import OrgSSOEnforcementMiddleware
-        OrgSSOEnforcementMiddleware.invalidate_decision(org.id)
-
-        # When enabling enforcement, immediately invalidate the admin's own
-        # session so they are forced to re-authenticate via SSO. This is a
-        # clean break — no half-state where this session keeps working on
-        # the page it's on but fails on the next navigation. Other users'
-        # sessions are invalidated passively by OrgSSOEnforcementMiddleware
-        # on their next org-scoped query.
-        session_invalidated = False
-        if require_sso and info.context.session.get("auth_method") != "sso":
-            django_logout(info.context)
-            session_invalidated = True
-
-        return UpdateOrganisationSecurityMutation(
-            ok=True, session_invalidated=session_invalidated
-        )
+        return UpdateOrganisationSecurityMutation(ok=True, session_invalidated=False)

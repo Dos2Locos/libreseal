@@ -1,10 +1,11 @@
+import hashlib
+import json
 import re
 from urllib.parse import urlparse
 
 # Single source of truth for org-level SSO provider metadata.
 # To add a new provider: add an entry here, create its adapter, done.
-# NOTE (LibreSeal): the adapters referenced below are not shipped; see
-# get_org_provider_meta.
+# Legacy provider entries preserve existing model choices.
 # `required_fields` is validated at create/update time so that direct GraphQL
 # calls can't bypass the frontend form validation. `field_validators` is a map
 # from field name to a callable that returns True iff the value is acceptable.
@@ -74,6 +75,50 @@ ORG_SSO_PROVIDER_REGISTRY = {
 }
 
 
+SUPPORTED_ORG_SSO_TYPES = ("authentik", "keycloak")
+
+for provider_type, label in (("authentik", "Authentik"), ("keycloak", "Keycloak")):
+    ORG_SSO_PROVIDER_REGISTRY[provider_type] = {
+        "label": label,
+        "issuer_template": None,
+        "issuer_field": "issuer",
+        "callback_slug": f"org-{provider_type}",
+        "org_oidc": True,
+        "token_auth_method": "client_secret_post",
+        "scopes": "openid profile email",
+        "required_fields": ("issuer", "client_id", "client_secret"),
+        "field_validators": {
+            "issuer": _is_https_url,
+            "client_id": _is_non_empty_string,
+            "client_secret": _is_non_empty_string,
+        },
+        "public_fields": ("issuer", "client_id"),
+    }
+
+
+def org_provider_id(provider, meta):
+    if not meta.get("org_oidc"):
+        return meta["provider_id"]
+    namespace = json.dumps([
+        str(provider.id),
+        provider.config["issuer"],
+        provider.config["client_id"],
+    ])
+    digest = hashlib.sha256(namespace.encode()).hexdigest()
+    return f"{meta['callback_slug']}:{digest}"
+
+
+def org_oidc_session_proof(provider):
+    # Credential rotation requires a fresh login without changing the
+    # identity namespace used by existing account links.
+    meta = get_org_provider_meta(provider.provider_type)
+    credentials = json.dumps([
+        org_provider_id(provider, meta),
+        provider.config["client_secret"],
+    ])
+    return hashlib.sha256(credentials.encode()).hexdigest()
+
+
 def get_public_config_fields(provider_type):
     """Allowlist of config keys exposed via publicConfig for a provider."""
     meta = get_org_provider_meta(provider_type)
@@ -89,16 +134,8 @@ ORG_SSO_PROVIDER_CHOICES = [
 
 
 def get_org_provider_meta(provider_type):
-    """Look up provider metadata from the registry. Returns None if unknown.
-
-    Org-level SSO adapters (Entra ID, Okta) only exist upstream under the
-    Phase Enterprise License. The registry entries are kept so stored
-    provider_type values and model choices stay valid, but LibreSeal reports
-    every org provider as unsupported until a clean-room adapter exists.
-    """
-    from backend.edition import Feature, feature_enabled
-
-    if not feature_enabled(Feature.ENTERPRISE_SSO):
+    """Return metadata for a provider implemented in LibreSeal."""
+    if provider_type not in SUPPORTED_ORG_SSO_TYPES:
         return None
     return ORG_SSO_PROVIDER_REGISTRY.get(provider_type)
 

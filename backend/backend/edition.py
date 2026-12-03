@@ -24,12 +24,13 @@ class Feature(str, Enum):
     # Clean-room implementation (api.utils.access.network_policies)
     NETWORK_POLICIES = "network_policies"
 
+    ENTERPRISE_SSO = "enterprise_sso"
+
     # Upstream Enterprise-only features, not available in LibreSeal
     DYNAMIC_SECRETS = "dynamic_secrets"
     SECRET_ROTATION = "secret_rotation"
     LOG_STREAMS = "log_streams"
     SCIM = "scim"
-    ENTERPRISE_SSO = "enterprise_sso"
     BILLING = "billing"
     LICENSING = "licensing"
 
@@ -41,6 +42,7 @@ ENABLED_FEATURES = frozenset(
         Feature.CUSTOM_ENVIRONMENTS,
         Feature.SERVICE_ACCOUNTS,
         Feature.NETWORK_POLICIES,
+        Feature.ENTERPRISE_SSO,
     }
 )
 

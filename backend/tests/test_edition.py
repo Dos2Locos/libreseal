@@ -16,6 +16,7 @@ from backend.edition import (
         Feature.CUSTOM_ENVIRONMENTS,
         Feature.SERVICE_ACCOUNTS,
         Feature.NETWORK_POLICIES,
+        Feature.ENTERPRISE_SSO,
     ],
 )
 def test_core_features_enabled(feature):
@@ -30,7 +31,6 @@ def test_core_features_enabled(feature):
         Feature.SECRET_ROTATION,
         Feature.LOG_STREAMS,
         Feature.SCIM,
-        Feature.ENTERPRISE_SSO,
         Feature.BILLING,
         Feature.LICENSING,
     ],
@@ -48,6 +48,7 @@ def test_enabled_features_lists_core_only():
     assert enabled_features() == [
         "custom_environments",
         "custom_roles",
+        "enterprise_sso",
         "network_policies",
         "service_accounts",
         "teams",

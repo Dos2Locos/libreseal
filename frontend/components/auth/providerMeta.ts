@@ -8,7 +8,7 @@ import {
   AuthentikLogo,
   OktaLogo,
 } from '../common/logos'
-import { SiAuthelia } from 'react-icons/si'
+import { SiAuthelia, SiKeycloak } from 'react-icons/si'
 import { LogoProps } from '../common/logos/types'
 
 export type ProviderIcon = ({ className }: LogoProps) => ReactNode
@@ -29,12 +29,15 @@ export const providerButtons: ProviderButton[] = [
   { id: 'entra-id-oidc', name: 'Entra ID OIDC', icon: EntraIDLogo },
   { id: 'github-enterprise', name: 'GitHub Enterprise', icon: GitHubLogo },
   { id: 'authentik', name: 'Authentik', icon: AuthentikLogo },
+  { id: 'keycloak', name: 'Keycloak', icon: SiKeycloak },
   { id: 'authelia', name: 'Authelia', icon: SiAuthelia },
   { id: 'okta-oidc', name: 'Okta', icon: OktaLogo },
 ]
 
 // Map org-level provider_type to the icon used for instance-level buttons
 export const orgProviderIcons: Record<string, ProviderIcon> = {
+  authentik: AuthentikLogo,
+  keycloak: SiKeycloak,
   entra_id: EntraIDLogo,
   okta: OktaLogo,
   google: GoogleLogo,
@@ -53,6 +56,7 @@ export const providerIdIcons: Record<string, ProviderIcon> = {
   'jumpcloud-oidc': JumpCloudLogo,
   'okta-oidc': OktaLogo,
   authentik: AuthentikLogo,
+  keycloak: SiKeycloak,
   authelia: SiAuthelia,
 }
 
@@ -71,6 +75,7 @@ export const providerIdNames: Record<string, string> = {
   'jumpcloud-oidc': 'JumpCloud',
   'okta-oidc': 'Okta',
   authentik: 'Authentik',
+  keycloak: 'Keycloak',
   authelia: 'Authelia',
 }
 
